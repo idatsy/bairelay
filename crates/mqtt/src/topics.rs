@@ -76,6 +76,17 @@ pub fn status_ptz_preset(prefix: &str, cam: &str) -> String {
 	format!("{prefix}/{cam}/status/ptz/preset")
 }
 
+/// Detection alarm configuration (JSON): `{prefix}/{cam}/status/detection`
+pub fn status_detection(prefix: &str, cam: &str) -> String {
+	format!("{prefix}/{cam}/status/detection")
+}
+
+/// Detection query/set command result (non-retained JSON):
+/// `{prefix}/{cam}/status/detection_result`
+pub fn status_detection_result(prefix: &str, cam: &str) -> String {
+	format!("{prefix}/{cam}/status/detection_result")
+}
+
 // ── Control topics ─────────────────────────────────────────────────────
 
 /// Floodlight on/off: `{prefix}/{cam}/control/floodlight`
@@ -150,6 +161,12 @@ pub fn control_wakeup(prefix: &str, cam: &str) -> String {
 	format!("{prefix}/{cam}/control/wakeup")
 }
 
+/// Update detection alarm configuration (JSON patch):
+/// `{prefix}/{cam}/control/detection`
+pub fn control_detection(prefix: &str, cam: &str) -> String {
+	format!("{prefix}/{cam}/control/detection")
+}
+
 // ── Query topics ───────────────────────────────────────────────────────
 
 /// Request battery level: `{prefix}/{cam}/query/battery`
@@ -172,6 +189,11 @@ pub fn query_ptz_preset(prefix: &str, cam: &str) -> String {
 	format!("{prefix}/{cam}/query/ptz/preset")
 }
 
+/// Request detection alarm configuration: `{prefix}/{cam}/query/detection`
+pub fn query_detection(prefix: &str, cam: &str) -> String {
+	format!("{prefix}/{cam}/query/detection")
+}
+
 // ── Subscribe list ─────────────────────────────────────────────────────
 
 /// Returns all control + query topics that the bridge should subscribe to
@@ -192,10 +214,12 @@ pub fn subscribe_topics(prefix: &str, cam: &str) -> Vec<String> {
 		control_siren(prefix, cam),
 		control_wakeup(prefix, cam),
 		control_talk(prefix, cam),
+		control_detection(prefix, cam),
 		// Query topics
 		query_battery(prefix, cam),
 		query_preview(prefix, cam),
 		query_pir(prefix, cam),
 		query_ptz_preset(prefix, cam),
+		query_detection(prefix, cam),
 	]
 }

@@ -36,10 +36,14 @@ impl Bc {
 						error!("BcXml payload serialize failed: {e}");
 						GenError::CustomError(3)
 					})?),
+					Some(BcPayloads::RawXml(xml)) => Some(xml.as_bytes().to_vec()),
 					Some(BcPayloads::Binary(b)) => Some(b.clone()),
 					None => None,
 				};
-				let payload_is_xml = matches!(&modern.payload, Some(BcPayloads::BcXml(_)));
+				let payload_is_xml = matches!(
+					&modern.payload,
+					Some(BcPayloads::BcXml(_) | BcPayloads::RawXml(_))
+				);
 
 				// First serialize ext (already encrypted below).
 				let (temp_buf, ext_len) = gen(

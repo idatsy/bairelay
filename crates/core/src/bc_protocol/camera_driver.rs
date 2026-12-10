@@ -17,7 +17,9 @@ use crate::bc::xml::{
 	TalkConfig, UserList, VersionInfo,
 };
 
-use super::{BcCamera, Direction, Error, LightState, MotionData, Result};
+use super::{
+	BcCamera, DetectionConfig, DetectionPatch, Direction, Error, LightState, MotionData, Result,
+};
 
 /// The subset of `BcCamera` operations the binary relies on from non-
 /// stream code paths (motion / battery / floodlight / PIR pollers, MQTT
@@ -188,6 +190,14 @@ pub trait CameraDriver: Send + Sync {
 	/// `abilities` one-shot command to capture ground-truth ability
 	/// strings for `MissingAbility` gate decisions.
 	async fn get_abilityinfo(&self) -> Result<AbilityInfo>;
+
+	/// Read the camera's full detection alarm configuration (PIR, motion
+	/// detection, and per-type AI detection settings).
+	async fn get_detection_config(&self) -> Result<DetectionConfig>;
+
+	/// Apply a partial update to the camera's detection alarm configuration
+	/// via read-modify-write and return the updated configuration.
+	async fn set_detection_config(&self, patch: &DetectionPatch) -> Result<DetectionConfig>;
 }
 
 #[async_trait]
@@ -353,6 +363,14 @@ impl CameraDriver for BcCamera {
 
 	async fn get_abilityinfo(&self) -> Result<AbilityInfo> {
 		BcCamera::get_abilityinfo(self).await
+	}
+
+	async fn get_detection_config(&self) -> Result<DetectionConfig> {
+		BcCamera::get_detection_config(self).await
+	}
+
+	async fn set_detection_config(&self, patch: &DetectionPatch) -> Result<DetectionConfig> {
+		BcCamera::set_detection_config(self, patch).await
 	}
 }
 
@@ -643,6 +661,13 @@ mod tests {
 			let cam = BcCamera::from_mock_connection(mock).await;
 			let dr: &dyn CameraDriver = &cam;
 			let _ = run(dr.get_abilityinfo()).await;
+		}
+		// get_detection_config / set_detection_config: no reply → timeout / validation.
+		{
+			let cam = err_camera().await;
+			let dr: &dyn CameraDriver = &cam;
+			let _ = run(dr.get_detection_config()).await;
+			let _ = run(dr.set_detection_config(&DetectionPatch::default())).await;
 		}
 	}
 }

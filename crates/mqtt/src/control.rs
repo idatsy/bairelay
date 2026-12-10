@@ -101,6 +101,12 @@ pub enum ControlCommand {
 		camera: String,
 		path: String,
 	},
+	/// Patch detection alarm configuration (PIR, motion, AI, zones, object size, alarm delay).
+	/// Payload is a JSON object matching `DetectionPatch`.
+	Detection {
+		camera: String,
+		patch_json: String,
+	},
 	// Query commands (triggered by publishing to query topics)
 	QueryBattery {
 		camera: String,
@@ -112,6 +118,9 @@ pub enum ControlCommand {
 		camera: String,
 	},
 	QueryPtzPreset {
+		camera: String,
+	},
+	QueryDetection {
 		camera: String,
 	},
 }
@@ -139,10 +148,12 @@ impl ControlCommand {
 			ControlCommand::Siren { .. } => format!("{prefix}/{cam}/control/siren"),
 			ControlCommand::Wakeup { .. } => format!("{prefix}/{cam}/control/wakeup"),
 			ControlCommand::Talk { .. } => format!("{prefix}/{cam}/control/talk"),
+			ControlCommand::Detection { .. } => format!("{prefix}/{cam}/control/detection"),
 			ControlCommand::QueryBattery { .. } => format!("{prefix}/{cam}/query/battery"),
 			ControlCommand::QueryPreview { .. } => format!("{prefix}/{cam}/query/preview"),
 			ControlCommand::QueryPir { .. } => format!("{prefix}/{cam}/query/pir"),
 			ControlCommand::QueryPtzPreset { .. } => format!("{prefix}/{cam}/query/ptz/preset"),
+			ControlCommand::QueryDetection { .. } => format!("{prefix}/{cam}/query/detection"),
 		}
 	}
 
@@ -163,10 +174,12 @@ impl ControlCommand {
 			ControlCommand::Siren { camera, .. } => camera,
 			ControlCommand::Wakeup { camera, .. } => camera,
 			ControlCommand::Talk { camera, .. } => camera,
+			ControlCommand::Detection { camera, .. } => camera,
 			ControlCommand::QueryBattery { camera } => camera,
 			ControlCommand::QueryPreview { camera } => camera,
 			ControlCommand::QueryPir { camera } => camera,
 			ControlCommand::QueryPtzPreset { camera } => camera,
+			ControlCommand::QueryDetection { camera } => camera,
 		}
 	}
 }
@@ -385,6 +398,18 @@ fn parse_control_action(camera: &str, action: &str, payload: &str) -> Option<Con
 				minutes,
 			})
 		}
+		"detection" => {
+			// Accept any JSON object here; detailed field/range validation
+			// runs in the dispatcher before taking the wake lock so the caller
+			// receives a structured error on `status/detection_result`.
+			if payload.is_empty() || !payload.starts_with('{') {
+				return None;
+			}
+			Some(ControlCommand::Detection {
+				camera: camera.to_string(),
+				patch_json: payload.to_string(),
+			})
+		}
 		_ => None,
 	}
 }
@@ -398,6 +423,9 @@ fn parse_query_action(camera: &str, action: &str) -> Option<ControlCommand> {
 			camera: camera.to_string(),
 		}),
 		"pir" => Some(ControlCommand::QueryPir {
+			camera: camera.to_string(),
+		}),
+		"detection" => Some(ControlCommand::QueryDetection {
 			camera: camera.to_string(),
 		}),
 		_ => None,

@@ -423,6 +423,22 @@ pub fn reply_200_xml(req: &Bc, xml: crate::bc::xml::BcXml) -> Bc {
 	)
 }
 
+/// 200 reply carrying a raw XML payload, echoing the request's routing fields.
+pub fn reply_200_raw_xml(req: &Bc, xml: impl Into<String>) -> Bc {
+	Bc::new(
+		BcMeta {
+			msg_id: req.meta.msg_id,
+			channel_id: req.meta.channel_id,
+			msg_num: req.meta.msg_num,
+			stream_type: 0,
+			response_code: 200,
+			class: 0x6414,
+		},
+		None,
+		Some(BcPayloads::RawXml(xml.into())),
+	)
+}
+
 /// Header-only 200 reply echoing the request's routing fields. Use
 /// for commands whose happy-path reply carries no payload (reboot,
 /// pir_set, floodlight manual, etc.).

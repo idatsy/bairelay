@@ -166,6 +166,18 @@ impl<'a> StatusPublisher<'a> {
 		let topic = topics::status_ptz_preset(&self.topic_prefix, &self.camera_name);
 		self.client.publish_retained(&topic, json.as_bytes()).await
 	}
+
+	/// Publish full detection alarm configuration as JSON (retained).
+	pub async fn publish_detection(&self, json: &str) -> Result<(), MqttError> {
+		let topic = topics::status_detection(&self.topic_prefix, &self.camera_name);
+		self.client.publish_retained(&topic, json.as_bytes()).await
+	}
+
+	/// Publish a detection query/set outcome as JSON (not retained).
+	pub async fn publish_detection_result(&self, json: &str) -> Result<(), MqttError> {
+		let topic = topics::status_detection_result(&self.topic_prefix, &self.camera_name);
+		self.client.publish(&topic, json.as_bytes()).await
+	}
 }
 
 #[cfg(test)]
@@ -293,13 +305,38 @@ mod tests {
 			("bairelay/cam1/status/ir", "off"),
 			("bairelay/cam1/status/led", "on"),
 		];
-		assert_eq!(got.len(), expect.len(), "published: {got:?}");
+		assert!(got.len() == expect.len(), "published: {got:?}");
 		for ((topic, payload, retained), (et, ep)) in got.iter().zip(expect) {
 			assert_eq!(
 				(topic.as_str(), payload.as_slice(), *retained),
 				(et, ep.as_bytes(), true)
 			);
 		}
+	}
+
+	#[tokio::test]
+	async fn publish_detection_retained_and_result_non_retained() {
+		let (c, mock) = crate::test_support::mock_client();
+		let pub_ = StatusPublisher::new(&c, "bairelay", "cam1");
+		pub_.publish_detection(r#"{"ai":[]}"#).await.unwrap();
+		pub_.publish_detection_result(r#"{"ok":true}"#)
+			.await
+			.unwrap();
+		assert_eq!(
+			mock.published(),
+			vec![
+				(
+					"bairelay/cam1/status/detection".to_string(),
+					br#"{"ai":[]}"#.to_vec(),
+					true
+				),
+				(
+					"bairelay/cam1/status/detection_result".to_string(),
+					br#"{"ok":true}"#.to_vec(),
+					false
+				),
+			]
+		);
 	}
 
 	#[test]

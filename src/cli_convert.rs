@@ -189,6 +189,10 @@ pub fn clone_command(cmd: &cli::Command) -> cli::Command {
 		},
 		Command::Abilities(a) => Command::Abilities(clone_oneshot_args(a)),
 		Command::Webhook(a) => Command::Webhook(clone_oneshot_args(a)),
+		Command::Detection { common, patch_json } => Command::Detection {
+			common: clone_oneshot_args(common),
+			patch_json: patch_json.clone(),
+		},
 		Command::Snapshot {
 			common,
 			output,
@@ -697,6 +701,16 @@ mod tests {
 		}
 		match clone_command(&cli::Command::Webhook(args("c8"))) {
 			cli::Command::Webhook(a) => assert_eq!(a.camera, "c8"),
+			_ => panic!(),
+		}
+		match clone_command(&cli::Command::Detection {
+			common: args("c9"),
+			patch_json: Some("{}".into()),
+		}) {
+			cli::Command::Detection { common, patch_json } => {
+				assert_eq!(common.camera, "c9");
+				assert_eq!(patch_json.as_deref(), Some("{}"));
+			}
 			_ => panic!(),
 		}
 	}

@@ -237,25 +237,38 @@ fn bc_modern_msg<'a>(
 						.unwrap_or("Not Text".to_string())
 				);
 			}
-			let xml = BcXml::try_parse(processed_payload_buf.as_slice()).map_err(|e| {
-				// The payload, and the parse error that can quote it, are
-				// logged only when debugging: either can hold credentials
-				// or a webhook URL.
-				error!(
-					"Unable to parse payload XML: msg_id {} ({} bytes)",
-					header.msg_id,
-					processed_payload_buf.len()
-				);
-				if context.debug {
-					log::trace!("Payload XML error: {e:?}");
-				}
-				Err::Error(make_error(
-					buf,
-					"Unable to parse Payload XML",
-					ErrorKind::MapRes,
-				))
-			})?;
-			payload = Some(BcPayloads::BcXml(xml));
+			if matches!(
+				header.msg_id,
+				MSG_ID_GET_MD_ALARM
+					| MSG_ID_SET_MD_ALARM
+					| MSG_ID_GET_AI_CFG
+					| MSG_ID_GET_AI_ALARM
+					| MSG_ID_SET_AI_ALARM
+			) {
+				let raw = String::from_utf8_lossy(&processed_payload_buf);
+				let trimmed = raw.trim_end_matches('\0').to_owned();
+				payload = Some(BcPayloads::RawXml(trimmed));
+			} else {
+				let xml = BcXml::try_parse(processed_payload_buf.as_slice()).map_err(|e| {
+					// The payload, and the parse error that can quote it, are
+					// logged only when debugging: either can hold credentials
+					// or a webhook URL.
+					error!(
+						"Unable to parse payload XML: msg_id {} ({} bytes)",
+						header.msg_id,
+						processed_payload_buf.len()
+					);
+					if context.debug {
+						log::trace!("Payload XML error: {e:?}");
+					}
+					Err::Error(make_error(
+						buf,
+						"Unable to parse Payload XML",
+						ErrorKind::MapRes,
+					))
+				})?;
+				payload = Some(BcPayloads::BcXml(xml));
+			}
 		}
 	} else {
 		payload = None;

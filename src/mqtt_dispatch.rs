@@ -9,7 +9,7 @@ use tokio::time::timeout;
 use bairelay_mqtt::control::{ControlCommand, IrMode, PtzDirection};
 use bairelay_mqtt::{topics, SharedMqttClient, StatusPublisher};
 
-use bairelay_neolink_core::bc_protocol::{Direction, LightState};
+use bairelay_neolink_core::bc_protocol::{DetectionConfig, DetectionPatch, Direction, LightState};
 
 use crate::camera::CameraHandle;
 use crate::camera_tasks::{publish_after_led_write, LedWrite};
@@ -68,6 +68,19 @@ pub async fn dispatch_control(
 	// `status/talk`, so it has its own path.
 	if let ControlCommand::Talk { path, .. } = &cmd {
 		dispatch_talk(cam, path, mqtt, topic_prefix).await;
+		return;
+	}
+
+	// Detection control validates JSON & value ranges before taking the wake
+	// lock (a bad patch must never wake a battery camera), serialises writes,
+	// publishes retained `status/detection` + non-retained `status/detection_result`,
+	// and replies OK/FAIL on the command topic.
+	if let ControlCommand::Detection { patch_json, .. } = &cmd {
+		dispatch_detection_set(cam, patch_json, mqtt, topic_prefix).await;
+		return;
+	}
+	if let ControlCommand::QueryDetection { .. } = &cmd {
+		dispatch_detection_query(cam, mqtt, topic_prefix).await;
 		return;
 	}
 
@@ -247,7 +260,10 @@ pub async fn dispatch_control(
 				Ok(())
 			}
 		}
-		ControlCommand::Wakeup { .. } | ControlCommand::Talk { .. } => {
+		ControlCommand::Wakeup { .. }
+		| ControlCommand::Talk { .. }
+		| ControlCommand::Detection { .. }
+		| ControlCommand::QueryDetection { .. } => {
 			// Handled above (before connection check)
 			unreachable!()
 		}
@@ -410,6 +426,125 @@ async fn dispatch_talk(cam: &Arc<CameraHandle>, path: &str, mqtt: &SharedMqttCli
 	let _ = mqtt
 		.publish(&topics::control_talk(prefix, &camera), reply.as_bytes())
 		.await;
+}
+
+/// Publish the outcome of a detection query/set:
+/// - On `Ok(cfg)`: retained `status/detection`, updated `StatusCache` (and
+///   `status/pir` if PIR is present), non-retained `status/detection_result`
+///   (`{"ok":true,"config":...}`), and `"OK"` on `reply_topic`.
+/// - On `Err(msg)`: non-retained `status/detection_result`
+///   (`{"ok":false,"error":msg}`), and `"FAIL"` on `reply_topic`.
+async fn finish_detection_command(
+	cam: &Arc<CameraHandle>,
+	mqtt: &SharedMqttClient,
+	prefix: &str,
+	reply_topic: &str,
+	outcome: std::result::Result<DetectionConfig, String>,
+) {
+	let camera = cam.name();
+	let publisher = StatusPublisher::new(mqtt, prefix, camera);
+	match outcome {
+		Ok(cfg) => {
+			if let Ok(json) = serde_json::to_string(&cfg) {
+				let _ = publisher.publish_detection(&json).await;
+				cam.status_cache().set_detection(json);
+			}
+			if let Some(pir) = &cfg.pir {
+				let _ = publisher.publish_pir(pir.enable).await;
+				cam.status_cache().set_pir(pir.enable);
+			}
+			let result_json = serde_json::json!({ "ok": true, "config": cfg }).to_string();
+			let _ = publisher.publish_detection_result(&result_json).await;
+			let _ = mqtt.publish(reply_topic, b"OK").await;
+		}
+		Err(err) => {
+			tracing::warn!(camera = %camera, command = %reply_topic, error = %err, "Detection command failed");
+			let result_json = serde_json::json!({ "ok": false, "error": err }).to_string();
+			let _ = publisher.publish_detection_result(&result_json).await;
+			let _ = mqtt.publish(reply_topic, b"FAIL").await;
+		}
+	}
+}
+
+async fn dispatch_detection_set(
+	cam: &Arc<CameraHandle>,
+	patch_json: &str,
+	mqtt: &SharedMqttClient,
+	prefix: &str,
+) {
+	let reply_topic = topics::control_detection(prefix, cam.name());
+	let patch: DetectionPatch = match serde_json::from_str(patch_json) {
+		Ok(p) => p,
+		Err(e) => {
+			finish_detection_command(
+				cam,
+				mqtt,
+				prefix,
+				&reply_topic,
+				Err(format!("invalid detection patch JSON: {e}")),
+			)
+			.await;
+			return;
+		}
+	};
+	if let Err(e) = patch.validate() {
+		finish_detection_command(cam, mqtt, prefix, &reply_topic, Err(e)).await;
+		return;
+	}
+
+	let _guard = cam.wake_lock().acquire();
+	let bc = match cam.bc_camera() {
+		Some(bc) => bc,
+		None => match wait_for_bc_camera(cam, Duration::from_secs(15)).await {
+			Some(bc) => bc,
+			None => {
+				finish_detection_command(
+					cam,
+					mqtt,
+					prefix,
+					&reply_topic,
+					Err("camera did not connect within 15 s".into()),
+				)
+				.await;
+				return;
+			}
+		},
+	};
+	let _write_lock = cam.detection_write_lock().lock().await;
+	let outcome = match timeout(Duration::from_secs(30), bc.set_detection_config(&patch)).await {
+		Ok(Ok(cfg)) => Ok(cfg),
+		Ok(Err(e)) => Err(e.to_string()),
+		Err(_) => Err("detection set timed out".into()),
+	};
+	finish_detection_command(cam, mqtt, prefix, &reply_topic, outcome).await;
+}
+
+async fn dispatch_detection_query(cam: &Arc<CameraHandle>, mqtt: &SharedMqttClient, prefix: &str) {
+	let reply_topic = topics::query_detection(prefix, cam.name());
+	let _guard = cam.wake_lock().acquire();
+	let bc = match cam.bc_camera() {
+		Some(bc) => bc,
+		None => match wait_for_bc_camera(cam, Duration::from_secs(15)).await {
+			Some(bc) => bc,
+			None => {
+				finish_detection_command(
+					cam,
+					mqtt,
+					prefix,
+					&reply_topic,
+					Err("camera did not connect within 15 s".into()),
+				)
+				.await;
+				return;
+			}
+		},
+	};
+	let outcome = match timeout(Duration::from_secs(30), bc.get_detection_config()).await {
+		Ok(Ok(cfg)) => Ok(cfg),
+		Ok(Err(e)) => Err(e.to_string()),
+		Err(_) => Err("detection query timed out".into()),
+	};
+	finish_detection_command(cam, mqtt, prefix, &reply_topic, outcome).await;
 }
 
 async fn run_talk(
@@ -1851,5 +1986,218 @@ mod tests {
 		let s = serialize_xml(&Battery { percent: 42 }).expect("serialize ok");
 		assert!(s.contains("percent"));
 		assert!(s.contains("42"));
+	}
+
+	#[tokio::test]
+	async fn dispatch_detection_query_publishes_status_result_and_ok() {
+		use bairelay_neolink_core::bc_protocol::{MotionConfig, PirConfig};
+		let fake = FakeCameraBuilder::new()
+			.with_detection_config(|| {
+				Ok(DetectionConfig {
+					pir: Some(PirConfig {
+						enable: true,
+						sensitivity: Some(85),
+						reduce_false_alarm: Some(false),
+						interval: Some(0),
+						interval_min: None,
+						interval_max: None,
+					}),
+					motion: Some(MotionConfig {
+						enable: true,
+						sensitivity: Some(42),
+						zone: None,
+					}),
+					ai: vec![],
+				})
+			})
+			.build();
+		let (cameras, _fake) = test_cameras_with_fake("cam-det", fake);
+		let (mqtt, mock) = bairelay_mqtt::test_support::mock_client();
+
+		dispatch_control(
+			ControlCommand::QueryDetection {
+				camera: "cam-det".into(),
+			},
+			&cameras,
+			&mqtt,
+			"bairelay",
+		)
+		.await;
+
+		let pubs = mock.published();
+		assert!(pubs
+			.iter()
+			.any(|(t, _, r)| t == "bairelay/cam-det/status/detection" && *r));
+		assert!(pubs
+			.iter()
+			.any(|(t, p, r)| t == "bairelay/cam-det/status/pir" && p == b"on" && *r));
+		let res = pubs
+			.iter()
+			.find(|(t, _, r)| t == "bairelay/cam-det/status/detection_result" && !*r)
+			.expect("detection_result published");
+		let v: serde_json::Value = serde_json::from_slice(&res.1).unwrap();
+		assert_eq!(v["ok"], true);
+		assert_eq!(v["config"]["pir"]["sensitivity"], 85);
+		assert!(pubs
+			.iter()
+			.any(|(t, p, _)| t == "bairelay/cam-det/query/detection" && p == b"OK"));
+		assert!(cameras["cam-det"].status_cache().detection().is_some());
+	}
+
+	#[tokio::test]
+	async fn dispatch_detection_set_validates_before_waking_camera() {
+		let cameras = test_cameras("cam-asleep");
+		let (mqtt, mock) = bairelay_mqtt::test_support::mock_client();
+
+		// Invalid JSON
+		dispatch_control(
+			ControlCommand::Detection {
+				camera: "cam-asleep".into(),
+				patch_json: "{not-json".into(),
+			},
+			&cameras,
+			&mqtt,
+			"bairelay",
+		)
+		.await;
+		// Out-of-range sensitivity (0 outside 1..=100)
+		dispatch_control(
+			ControlCommand::Detection {
+				camera: "cam-asleep".into(),
+				patch_json: r#"{"pir":{"sensitivity":0}}"#.into(),
+			},
+			&cameras,
+			&mqtt,
+			"bairelay",
+		)
+		.await;
+
+		// Neither command acquired the wake lock.
+		assert_eq!(cameras["cam-asleep"].wake_lock().count(), 0);
+		let fails: Vec<_> = mock
+			.published()
+			.into_iter()
+			.filter(|(t, p, _)| t == "bairelay/cam-asleep/control/detection" && p == b"FAIL")
+			.collect();
+		assert_eq!(fails.len(), 2);
+		let results: Vec<serde_json::Value> = mock
+			.published()
+			.into_iter()
+			.filter(|(t, _, _)| t == "bairelay/cam-asleep/status/detection_result")
+			.map(|(_, p, _)| serde_json::from_slice(&p).unwrap())
+			.collect();
+		assert_eq!(results.len(), 2);
+		assert_eq!(results[0]["ok"], false);
+		assert_eq!(results[1]["ok"], false);
+		assert!(results[1]["error"]
+			.as_str()
+			.unwrap()
+			.contains("out of range"));
+	}
+
+	#[tokio::test]
+	async fn dispatch_detection_set_applies_patch_and_publishes_updated_state() {
+		use bairelay_neolink_core::bc_protocol::{AiDetectConfig, MotionConfig};
+		let fake = FakeCameraBuilder::new()
+			.with_set_detection_config(|patch| {
+				Ok(DetectionConfig {
+					pir: None,
+					motion: Some(MotionConfig {
+						enable: true,
+						sensitivity: patch.motion.as_ref().and_then(|m| m.sensitivity),
+						zone: None,
+					}),
+					ai: vec![AiDetectConfig {
+						ai_type: "people".into(),
+						sensitivity: 90,
+						stay_time: 0,
+						min_size: None,
+						max_size: None,
+						zone: None,
+					}],
+				})
+			})
+			.build();
+		let (cameras, fake) = test_cameras_with_fake("cam-set", fake);
+		let (mqtt, mock) = bairelay_mqtt::test_support::mock_client();
+
+		dispatch_control(
+			ControlCommand::Detection {
+				camera: "cam-set".into(),
+				patch_json: r#"{"motion":{"sensitivity":45},"ai":[{"ai_type":"person","sensitivity":90,"stay_time":0}]}"#.into(),
+			},
+			&cameras,
+			&mqtt,
+			"bairelay",
+		)
+		.await;
+
+		assert_eq!(fake.calls().set_detection_config.lock().unwrap().len(), 1);
+		let pubs = mock.published();
+		assert!(pubs
+			.iter()
+			.any(|(t, p, _)| t == "bairelay/cam-set/control/detection" && p == b"OK"));
+		let res = pubs
+			.iter()
+			.find(|(t, _, _)| t == "bairelay/cam-set/status/detection_result")
+			.unwrap();
+		let v: serde_json::Value = serde_json::from_slice(&res.1).unwrap();
+		assert_eq!(v["ok"], true);
+		assert_eq!(v["config"]["motion"]["sensitivity"], 45);
+	}
+
+	#[tokio::test]
+	async fn dispatch_detection_error_and_disconnected_report_fail() {
+		let fake = FakeCameraBuilder::new()
+			.with_detection_config(|| Err(bairelay_neolink_core::bc_protocol::Error::Other("nope")))
+			.build();
+		let (cameras, _fake) = test_cameras_with_fake("cam-err", fake);
+		let (mqtt, mock) = bairelay_mqtt::test_support::mock_client();
+
+		dispatch_control(
+			ControlCommand::QueryDetection {
+				camera: "cam-err".into(),
+			},
+			&cameras,
+			&mqtt,
+			"bairelay",
+		)
+		.await;
+		assert!(mock
+			.published()
+			.iter()
+			.any(|(t, p, _)| t == "bairelay/cam-err/query/detection" && p == b"FAIL"));
+
+		// Disconnected camera cancelled immediately reports FAIL on result + topic
+		let cams_disc = test_cameras("cam-disc2");
+		cams_disc["cam-disc2"].cancel_token().cancel();
+		let (mqtt2, mock2) = bairelay_mqtt::test_support::mock_client();
+		dispatch_control(
+			ControlCommand::QueryDetection {
+				camera: "cam-disc2".into(),
+			},
+			&cams_disc,
+			&mqtt2,
+			"bairelay",
+		)
+		.await;
+		dispatch_control(
+			ControlCommand::Detection {
+				camera: "cam-disc2".into(),
+				patch_json: r#"{"pir":{"enable":true}}"#.into(),
+			},
+			&cams_disc,
+			&mqtt2,
+			"bairelay",
+		)
+		.await;
+		assert!(mock2
+			.published()
+			.iter()
+			.any(|(t, p, _)| t == "bairelay/cam-disc2/query/detection" && p == b"FAIL"));
+		assert!(mock2
+			.published()
+			.iter()
+			.any(|(t, p, _)| t == "bairelay/cam-disc2/control/detection" && p == b"FAIL"));
 	}
 }

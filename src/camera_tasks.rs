@@ -825,6 +825,47 @@ pub async fn publish_pir_state(
 	}
 }
 
+/// Passively read the camera's full detection alarm configuration on an
+/// already-open session and publish it retained on `status/detection`.
+/// Respects `cancel` so session teardown / sleep is never delayed.
+pub async fn publish_detection_state(
+	camera_name: String,
+	bc_camera: Arc<dyn CameraDriver>,
+	mqtt: SharedMqttClient,
+	topic_prefix: String,
+	status_cache: Arc<StatusCache>,
+	cancel: CancellationToken,
+) {
+	let publisher = StatusPublisher::new(&mqtt, &topic_prefix, &camera_name);
+	match cancellable(
+		&cancel,
+		Duration::from_secs(15),
+		bc_camera.get_detection_config(),
+	)
+	.await
+	{
+		Some(Ok(Ok(cfg))) => match serde_json::to_string(&cfg) {
+			Ok(json) => {
+				tracing::debug!(camera = %camera_name, "Published passive detection config");
+				let _ = publisher.publish_detection(&json).await;
+				status_cache.set_detection(json);
+			}
+			Err(e) => {
+				tracing::debug!(camera = %camera_name, error = %e, "Detection config serialize failed");
+			}
+		},
+		Some(Ok(Err(e))) => {
+			tracing::debug!(camera = %camera_name, error = %e, "Passive detection config query failed");
+		}
+		Some(Err(_)) => {
+			tracing::debug!(camera = %camera_name, "Passive detection config query timed out");
+		}
+		None => {
+			tracing::debug!(camera = %camera_name, "Passive detection config query cancelled");
+		}
+	}
+}
+
 // ── Cancellable camera requests ──────────────────────────────────────
 
 /// Await a camera request bounded by `limit`, abandoning it the moment
@@ -4239,5 +4280,80 @@ mod tests {
 		let logs = captured.text();
 		assert_eq!(logs.matches("WARN").count(), 2, "{logs}");
 		assert_eq!(logs.matches("DEBUG").count(), 1, "{logs}");
+	}
+
+	#[tokio::test]
+	async fn publish_detection_state_publishes_retained_and_caches() {
+		use bairelay_neolink_core::bc_protocol::{
+			DetectionConfig, FakeCameraBuilder, MotionConfig,
+		};
+		let fake = FakeCameraBuilder::new()
+			.with_detection_config(|| {
+				Ok(DetectionConfig {
+					motion: Some(MotionConfig {
+						enable: true,
+						sensitivity: Some(41),
+						zone: None,
+					}),
+					..Default::default()
+				})
+			})
+			.build();
+		let (mqtt, mock) = bairelay_mqtt::test_support::mock_client();
+		let cache = Arc::new(StatusCache::default());
+		publish_detection_state(
+			"cam1".into(),
+			fake,
+			mqtt,
+			"bairelay".into(),
+			Arc::clone(&cache),
+			CancellationToken::new(),
+		)
+		.await;
+		assert!(cache.detection().is_some());
+		let pubs = mock.published();
+		assert_eq!(pubs.len(), 1);
+		assert_eq!(pubs[0].0, "bairelay/cam1/status/detection");
+		assert!(pubs[0].2);
+		let parsed: DetectionConfig = serde_json::from_slice(&pubs[0].1).unwrap();
+		assert_eq!(parsed.motion.unwrap().sensitivity, Some(41));
+	}
+
+	#[tokio::test]
+	async fn publish_detection_state_handles_error_and_cancel() {
+		use bairelay_neolink_core::bc_protocol::{Error, FakeCameraBuilder};
+		let fake = FakeCameraBuilder::new()
+			.with_detection_config(|| Err(Error::Other("boom")))
+			.build();
+		let (mqtt, mock) = bairelay_mqtt::test_support::mock_client();
+		let cache = Arc::new(StatusCache::default());
+		publish_detection_state(
+			"cam1".into(),
+			fake,
+			mqtt,
+			"bairelay".into(),
+			Arc::clone(&cache),
+			CancellationToken::new(),
+		)
+		.await;
+		assert!(cache.detection().is_none());
+		assert!(mock.published().is_empty());
+
+		let fake_pending = FakeCameraBuilder::new()
+			.with_detection_config_pending()
+			.build();
+		let (mqtt2, mock2) = bairelay_mqtt::test_support::mock_client();
+		let cancel = CancellationToken::new();
+		cancel.cancel();
+		publish_detection_state(
+			"cam1".into(),
+			fake_pending,
+			mqtt2,
+			"bairelay".into(),
+			Arc::clone(&cache),
+			cancel,
+		)
+		.await;
+		assert!(mock2.published().is_empty());
 	}
 }

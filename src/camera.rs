@@ -232,6 +232,9 @@ pub struct CameraHandle {
 	/// write of one `<LedState>` on the camera, so overlapping commands
 	/// would otherwise undo each other's field.
 	led_write_lock: tokio::sync::Mutex<()>,
+	/// Serialises `control/detection` read-modify-write updates so two
+	/// concurrent patches do not clobber each other's XML blocks.
+	detection_write_lock: tokio::sync::Mutex<()>,
 	/// Bumped by every wake motion edge from this camera (a push or a
 	/// webhook PIR wake). An edge's hold window only clears `motion` if
 	/// no later edge has arrived, so back-to-back edges don't cut each
@@ -333,6 +336,7 @@ impl CameraHandle {
 			status_cache: Arc::new(StatusCache::default()),
 			battery_unsupported: Arc::new(AtomicBool::new(false)),
 			led_write_lock: tokio::sync::Mutex::new(()),
+			detection_write_lock: tokio::sync::Mutex::new(()),
 			push_seq: AtomicU64::new(0),
 			camera_ip: std::sync::RwLock::new(None),
 			webhook_token,
@@ -512,6 +516,10 @@ impl CameraHandle {
 		&self.led_write_lock
 	}
 
+	pub fn detection_write_lock(&self) -> &tokio::sync::Mutex<()> {
+		&self.detection_write_lock
+	}
+
 	pub fn status_cache(&self) -> Arc<StatusCache> {
 		Arc::clone(&self.status_cache)
 	}
@@ -609,6 +617,9 @@ impl CameraHandle {
 		}
 		if let Some(on) = self.status_cache.led() {
 			publisher.publish_led(on).await?;
+		}
+		if let Some(json) = self.status_cache.detection() {
+			publisher.publish_detection(&json).await?;
 		}
 		let _ai_serial = self.status_cache.lock_ai_publish().await;
 		let caps = self.capabilities().unwrap_or_default().into();
@@ -1225,6 +1236,18 @@ impl CameraHandle {
 					caps,
 					self.held_press_window(),
 				));
+				// Passively publish detection alarm config once per process on
+				// the first natural connect (zero extra wakes on battery cameras).
+				if self.status_cache.detection().is_none() {
+					tasks.spawn(camera_tasks::publish_detection_state(
+						self.config.name.clone(),
+						Arc::clone(driver),
+						mqtt.clone(),
+						self.topic_prefix.clone(),
+						self.status_cache(),
+						session_cancel.clone(),
+					));
+				}
 			}
 			// `battery_unsupported` latches when the poller concludes the
 			// camera has no battery. Skipping the respawn is what makes
@@ -2987,6 +3010,9 @@ mod tests {
 					..Default::default()
 				})
 			})
+			.with_detection_config(|| {
+				Ok(bairelay_neolink_core::bc_protocol::DetectionConfig::default())
+			})
 			// Argus shape: status LED (`ledCtrl` bit 0), no IR LEDs (no
 			// `ledState` ability) — the reply's IR `state` is a placeholder.
 			.with_ledstate(|| {
@@ -3070,6 +3096,14 @@ mod tests {
 		assert!(
 			pir_published,
 			"enable_pir = true must trigger a status/pir publish"
+		);
+
+		let det_published = pubs
+			.iter()
+			.any(|(t, _, r)| t == "bairelay/cam-sess/status/detection" && *r);
+		assert!(
+			det_published,
+			"enable_motion = true must passively publish retained status/detection on first connect"
 		);
 
 		// publish_led_state: status LED published, IR placeholder not.

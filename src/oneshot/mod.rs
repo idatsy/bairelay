@@ -2,6 +2,7 @@ pub mod abilities;
 pub mod battery;
 pub mod classify;
 pub mod cloud_authorise;
+pub mod detection;
 pub mod dispatch;
 pub mod errors;
 pub mod floodlight;
