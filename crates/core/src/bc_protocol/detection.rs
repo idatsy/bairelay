@@ -1010,6 +1010,23 @@ pub fn patch_ai_detect_xml(
 ) -> std::result::Result<String, String> {
 	patch.validate()?;
 	let current = parse_ai_detect_xml(xml)?;
+	// Validate merged min/max object bounds against the camera's existing
+	// configuration when the patch updates only one side, preserving Reolink's
+	// zero-means-unlimited convention for max_size.
+	if patch.min_size.is_some() || patch.max_size.is_some() {
+		let eff_min = patch.min_size.or(current.min_size);
+		let eff_max = patch.max_size.or(current.max_size);
+		if let (Some(min), Some(max)) = (eff_min, eff_max) {
+			if (max.width > 0.0 && min.width > max.width)
+				|| (max.height > 0.0 && min.height > max.height)
+			{
+				return Err(format!(
+					"{} min_size ({}x{}) exceeds max_size ({}x{})",
+					current.ai_type, min.width, min.height, max.width, max.height
+				));
+			}
+		}
+	}
 	let mut out = xml.to_owned();
 
 	if let Some(sens) = patch.sensitivity {
@@ -1875,5 +1892,59 @@ mod tests {
 			..Default::default()
 		};
 		assert!(bad.validate().is_err());
+	}
+
+	#[test]
+	fn patch_ai_detect_xml_validates_merged_bounds_against_current() {
+		// Current XML has min 0.05x0.10 and max 0.60x0.80.
+		let xml = r#"<?xml version="1.0" encoding="UTF-8" ?><body><AiDetectCfg version="1.1">
+<chn>0</chn><type>people</type><sensitivity>75</sensitivity><stayTime>0</stayTime>
+<minTargetWidth>5.000000e-02</minTargetWidth><minTargetHeight>1.000000e-01</minTargetHeight>
+<maxTargetWidth>6.000000e-01</maxTargetWidth><maxTargetHeight>8.000000e-01</maxTargetHeight>
+</AiDetectCfg></body>"#;
+
+		// Setting only min_size wider than current max_size (0.60) must fail.
+		let err = patch_ai_detect_xml(
+			xml,
+			&AiDetectPatch {
+				ai_type: "people".into(),
+				min_size: Some(TargetSize {
+					width: 0.70,
+					height: 0.10,
+				}),
+				..Default::default()
+			},
+		)
+		.unwrap_err();
+		assert!(err.contains("exceeds max_size"), "{err}");
+
+		// Setting only max_size narrower than current min_size (0.05) must fail.
+		let err = patch_ai_detect_xml(
+			xml,
+			&AiDetectPatch {
+				ai_type: "people".into(),
+				max_size: Some(TargetSize {
+					width: 0.02,
+					height: 0.80,
+				}),
+				..Default::default()
+			},
+		)
+		.unwrap_err();
+		assert!(err.contains("exceeds max_size"), "{err}");
+
+		// Setting only max_size to 0.0x0.0 (unlimited) must succeed.
+		assert!(patch_ai_detect_xml(
+			xml,
+			&AiDetectPatch {
+				ai_type: "people".into(),
+				max_size: Some(TargetSize {
+					width: 0.0,
+					height: 0.0,
+				}),
+				..Default::default()
+			},
+		)
+		.is_ok());
 	}
 }

@@ -170,6 +170,10 @@ pub async fn dispatch_control(
 			camera: ref cam_name,
 			state,
 		} => {
+			// Share `detection_write_lock` with `control/detection`: both
+			// read-modify-write `<rfAlarmCfg>`, so overlapping writes would
+			// otherwise clobber each other's enable / sensitivity fields.
+			let _det = cam.detection_write_lock().lock().await;
 			let result = timeout_to_result(timeout(CMD_TIMEOUT, bc.pir_set(state)).await);
 			if result.is_ok() {
 				// Re-publish PIR state after change
