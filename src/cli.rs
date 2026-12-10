@@ -33,6 +33,7 @@ Camera commands:
   talk           Play a WAV file through the camera speaker
   abilities      Dump the camera's abilityInfo XML + parsed permissions
   webhook        Read the camera's HTTP webhook configuration
+  detection      Read or patch detection alarm settings (PIR, motion, AI, zones)
 
 Other:
   check-config   Validate the config file and exit (no camera connection)
@@ -298,6 +299,16 @@ pub enum Command {
 	/// retrying the wake-time 400. Read-only.
 	Webhook(OneShotArgs),
 
+	/// Read or patch detection alarm configuration (PIR, motion, AI sensitivities,
+	/// alarm delay, min/max object size, and detection/non-detection zones).
+	Detection {
+		#[command(flatten)]
+		common: OneShotArgs,
+		/// Apply a JSON DetectionPatch instead of read-only query.
+		#[arg(long = "patch-json", value_name = "JSON")]
+		patch_json: Option<String>,
+	},
+
 	/// Query or set the PIR sensor.
 	Pir {
 		#[command(flatten)]
@@ -410,6 +421,7 @@ impl Cli {
 			| Command::Talk { .. }
 			| Command::Abilities(_)
 			| Command::Webhook(_)
+			| Command::Detection { .. }
 			| Command::Pir { .. }
 			| Command::StatusLight { .. }
 			| Command::Ptz { .. }
@@ -477,6 +489,7 @@ impl Cli {
 			| Command::Webhook(a) => Some(&a.camera),
 			Command::Snapshot { common, .. }
 			| Command::Talk { common, .. }
+			| Command::Detection { common, .. }
 			| Command::Floodlight { common, .. }
 			| Command::Pir { common, .. }
 			| Command::StatusLight { common, .. }
@@ -775,6 +788,30 @@ mod tests {
 	}
 
 	#[test]
+	fn parse_detection_read_and_patch() {
+		let cli = Cli::try_parse_from(["bairelay", "detection", "doorbell"]).unwrap();
+		let Command::Detection { common, patch_json } = &cli.command else {
+			panic!("wrong variant")
+		};
+		assert_eq!(common.camera, "doorbell");
+		assert!(patch_json.is_none());
+		assert_eq!(cli.camera_name(), Some("doorbell"));
+
+		let cli = Cli::try_parse_from([
+			"bairelay",
+			"detection",
+			"doorbell",
+			"--patch-json",
+			r#"{"pir":{"sensitivity":90}}"#,
+		])
+		.unwrap();
+		let Command::Detection { patch_json, .. } = &cli.command else {
+			panic!("wrong variant")
+		};
+		assert_eq!(patch_json.as_deref(), Some(r#"{"pir":{"sensitivity":90}}"#));
+	}
+
+	#[test]
 	fn parse_status_light_read_and_set() {
 		let cli = Cli::try_parse_from(["bairelay", "status-light", "driveway"]).unwrap();
 		assert!(matches!(cli.command, Command::StatusLight { .. }));
@@ -1016,6 +1053,7 @@ mod tests {
 			"talk",
 			"abilities",
 			"webhook",
+			"detection",
 		] {
 			assert!(
 				help.contains(cmd),

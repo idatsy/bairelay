@@ -50,6 +50,10 @@ pub const MSG_ID_GET_SERVICE_PORTS: u32 = 37;
 pub const MSG_ID_GET_EMAIL: u32 = 42;
 /// Set email settings
 pub const MSG_ID_SET_EMAIL: u32 = 43;
+/// Get motion detection alarm configuration (`<MD>`)
+pub const MSG_ID_GET_MD_ALARM: u32 = 46;
+/// Set motion detection alarm configuration (`<MD>`)
+pub const MSG_ID_SET_MD_ALARM: u32 = 47;
 /// Get users and general system info
 pub const MSG_ID_GET_ABILITY_SUPPORT: u32 = 58;
 /// Update, create and remove users
@@ -120,6 +124,12 @@ pub const MSG_ID_FLOODLIGHT_STATUS_LIST: u32 = 291;
 pub const MSG_ID_GET_ZOOM_FOCUS: u32 = 294;
 /// Used for camera Zoom write
 pub const MSG_ID_SET_ZOOM_FOCUS: u32 = 295;
+/// Get AI detection configuration (`<AiCfg>`, lists `<detectType>`)
+pub const MSG_ID_GET_AI_CFG: u32 = 299;
+/// Get per-type AI detection settings (`<AiDetectCfg>`)
+pub const MSG_ID_GET_AI_ALARM: u32 = 342;
+/// Set per-type AI detection settings (`<AiDetectCfg>`)
+pub const MSG_ID_SET_AI_ALARM: u32 = 343;
 /// Get the floodlight task xml
 pub const MSG_ID_FLOODLIGHT_TASKS_READ: u32 = 438;
 /// Get the HTTP webhook configuration (`HaCfg`)

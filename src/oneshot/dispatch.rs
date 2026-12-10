@@ -19,8 +19,8 @@ use crate::cli_convert::{
 	service_name_to_core,
 };
 use crate::oneshot::{
-	abilities, battery, errors::UsageError, floodlight, output::Outcome, pir, presets, ptz, reboot,
-	services, set_time, siren, snapshot, status_light, users, version, webhook,
+	abilities, battery, detection, errors::UsageError, floodlight, output::Outcome, pir, presets,
+	ptz, reboot, services, set_time, siren, snapshot, status_light, users, version, webhook,
 };
 
 /// Pre-flight check for `snapshot --json`: the JSON status line and
@@ -89,6 +89,7 @@ pub async fn dispatch_oneshot(
 		Command::Siren(_) => siren::run(cam).await,
 		Command::Abilities(_) => abilities::run(cam).await,
 		Command::Webhook(_) => webhook::run(cam).await,
+		Command::Detection { patch_json, .. } => detection::run(cam, patch_json.as_deref()).await,
 		Command::Presets(_) => presets::run(cam).await,
 		Command::SetTime(_) => set_time::run(cam).await,
 		Command::Snapshot {
@@ -443,6 +444,24 @@ mod tests {
 				..
 			}
 		));
+	}
+
+	#[tokio::test]
+	async fn dispatch_detection_runs_read_branch() {
+		let fake = FakeCameraBuilder::new()
+			.with_detection_config(|| Ok(Default::default()))
+			.build();
+		let out = dispatch_oneshot(
+			&*fake,
+			&Command::Detection {
+				common: args(),
+				patch_json: None,
+			},
+			false,
+		)
+		.await
+		.unwrap();
+		assert!(matches!(out, Outcome::Detection { .. }));
 	}
 
 	#[tokio::test]

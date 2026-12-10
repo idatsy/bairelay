@@ -1,3 +1,4 @@
+use bairelay_neolink_core::bc_protocol::DetectionConfig;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy)]
@@ -113,6 +114,9 @@ pub enum Outcome {
 		/// the XML. `kind` is `"rw"` or `"ro"` per the abilityValue suffix
 		/// (matches the gate `populate_abilities` builds against).
 		entries: Vec<AbilityEntry>,
+	},
+	Detection {
+		config: DetectionConfig,
 	},
 }
 
@@ -351,6 +355,63 @@ fn format_human(outcome: &Outcome) -> (String, String) {
 			out.push_str("\nxml:\n");
 			out.push_str(xml);
 			out.push('\n');
+			(out, String::new())
+		}
+		Outcome::Detection { config } => {
+			let mut out = String::new();
+			if let Some(pir) = &config.pir {
+				out.push_str(&format!(
+					"PIR: {} (sensitivity={}, reduce_false_alarm={}, interval={})\n",
+					if pir.enable { "on" } else { "off" },
+					pir.sensitivity
+						.map(|v| v.to_string())
+						.unwrap_or_else(|| "?".into()),
+					pir.reduce_false_alarm
+						.map(|v| if v { "on" } else { "off" })
+						.unwrap_or("?"),
+					pir.interval
+						.map(|v| format!("{v}s"))
+						.unwrap_or_else(|| "?".into()),
+				));
+			}
+			if let Some(md) = &config.motion {
+				let zone_str = md
+					.zone
+					.as_ref()
+					.and_then(|z| z.coverage().ok())
+					.map(|(on, total)| format!("{on}/{total} cells active"))
+					.unwrap_or_else(|| "none".into());
+				out.push_str(&format!(
+					"Motion: {} (sensitivity={}, zone={zone_str})\n",
+					if md.enable { "on" } else { "off" },
+					md.sensitivity
+						.map(|v| v.to_string())
+						.unwrap_or_else(|| "?".into()),
+				));
+			}
+			for ai in &config.ai {
+				let min_s = ai
+					.min_size
+					.map(|s| format!("{:.2}x{:.2}", s.width, s.height))
+					.unwrap_or_else(|| "?".into());
+				let max_s = ai
+					.max_size
+					.map(|s| format!("{:.2}x{:.2}", s.width, s.height))
+					.unwrap_or_else(|| "?".into());
+				let zone_str = ai
+					.zone
+					.as_ref()
+					.and_then(|z| z.coverage().ok())
+					.map(|(on, total)| format!("{on}/{total}"))
+					.unwrap_or_else(|| "none".into());
+				out.push_str(&format!(
+					"AI {}: sensitivity={} delay={}s min={} max={} zone={}\n",
+					ai.ai_type, ai.sensitivity, ai.stay_time, min_s, max_s, zone_str
+				));
+			}
+			if out.is_empty() {
+				out.push_str("Detection: (none reported)\n");
+			}
 			(out, String::new())
 		}
 	}
@@ -994,5 +1055,61 @@ mod tests {
 		assert_eq!(v["hardware"], "IPC_523SD8MP");
 		assert_eq!(v["build_day"], "build 23112233");
 		assert!(v.get("kind").is_none());
+	}
+
+	#[test]
+	fn human_and_json_detection_formats_fields() {
+		use bairelay_neolink_core::bc_protocol::{
+			AiDetectConfig, DetectionZone, MotionConfig, PirConfig, TargetSize,
+		};
+		let empty = Outcome::Detection {
+			config: DetectionConfig::default(),
+		};
+		let (stdout, stderr) = format_success(Mode::Human, &empty);
+		assert_eq!(stderr, "");
+		assert!(stdout.contains("none reported"));
+
+		let full = Outcome::Detection {
+			config: DetectionConfig {
+				pir: Some(PirConfig {
+					enable: true,
+					sensitivity: Some(85),
+					reduce_false_alarm: Some(false),
+					interval: Some(0),
+					interval_min: Some(0),
+					interval_max: Some(60),
+				}),
+				motion: Some(MotionConfig {
+					enable: true,
+					sensitivity: Some(41),
+					zone: Some(DetectionZone::full_coverage(8, 4, 8, 4)),
+				}),
+				ai: vec![AiDetectConfig {
+					ai_type: "people".into(),
+					sensitivity: 75,
+					stay_time: 0,
+					min_size: Some(TargetSize {
+						width: 0.05,
+						height: 0.1,
+					}),
+					max_size: Some(TargetSize {
+						width: 0.0,
+						height: 0.0,
+					}),
+					zone: Some(DetectionZone::full_coverage(8, 4, 8, 4)),
+				}],
+			},
+		};
+		let (stdout, _) = format_success(Mode::Human, &full);
+		assert!(stdout.contains("PIR: on (sensitivity=85"));
+		assert!(stdout.contains("Motion: on (sensitivity=41, zone=32/32 cells active)"));
+		assert!(stdout
+			.contains("AI people: sensitivity=75 delay=0s min=0.05x0.10 max=0.00x0.00 zone=32/32"));
+
+		let (json_out, _) = format_success(Mode::Json, &full);
+		let v: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+		assert_eq!(v["ok"], true);
+		assert_eq!(v["config"]["pir"]["sensitivity"], 85);
+		assert_eq!(v["config"]["ai"][0]["ai_type"], "people");
 	}
 }

@@ -248,8 +248,28 @@ fn query_pir_topic_format() {
 #[test]
 fn subscribe_topics_count() {
 	let subs = bairelay_mqtt::topics::subscribe_topics(PREFIX, "cam1");
-	// 13 control + 4 query = 17 topics
-	assert_eq!(subs.len(), 17);
+	// 14 control + 5 query = 19 topics
+	assert_eq!(subs.len(), 19);
+}
+
+#[test]
+fn detection_topic_formats() {
+	assert_eq!(
+		bairelay_mqtt::topics::status_detection(PREFIX, "cam1"),
+		"bairelay/cam1/status/detection"
+	);
+	assert_eq!(
+		bairelay_mqtt::topics::status_detection_result(PREFIX, "cam1"),
+		"bairelay/cam1/status/detection_result"
+	);
+	assert_eq!(
+		bairelay_mqtt::topics::control_detection(PREFIX, "cam1"),
+		"bairelay/cam1/control/detection"
+	);
+	assert_eq!(
+		bairelay_mqtt::topics::query_detection(PREFIX, "cam1"),
+		"bairelay/cam1/query/detection"
+	);
 }
 
 #[test]
@@ -268,6 +288,7 @@ fn subscribe_topics_include_all_control() {
 	assert!(subs.contains(&"bairelay/cam1/control/siren".to_string()));
 	assert!(subs.contains(&"bairelay/cam1/control/wakeup".to_string()));
 	assert!(subs.contains(&"bairelay/cam1/control/talk".to_string()));
+	assert!(subs.contains(&"bairelay/cam1/control/detection".to_string()));
 }
 
 #[test]
@@ -277,6 +298,7 @@ fn subscribe_topics_include_all_query() {
 	assert!(subs.contains(&"bairelay/cam1/query/preview".to_string()));
 	assert!(subs.contains(&"bairelay/cam1/query/pir".to_string()));
 	assert!(subs.contains(&"bairelay/cam1/query/ptz/preset".to_string()));
+	assert!(subs.contains(&"bairelay/cam1/query/detection".to_string()));
 }
 
 // ── legacy neolink-prefix subscribe list ──────────────────
@@ -290,5 +312,5 @@ fn legacy_neolink_prefix_subscribe_list_matches_pre_2g_paths() {
 	assert!(subs.contains(&"neolink/cam1/control/floodlight".to_string()));
 	assert!(subs.contains(&"neolink/cam1/control/wakeup".to_string()));
 	assert!(subs.contains(&"neolink/cam1/query/battery".to_string()));
-	assert_eq!(subs.len(), 17);
+	assert_eq!(subs.len(), 19);
 }

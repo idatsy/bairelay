@@ -6,12 +6,16 @@ use std::io::Write;
 #[cfg(test)]
 use indoc::indoc;
 
-/// There are two types of payloads xml and binary
+/// Payload variants carried in a modern Baichuan message.
 #[derive(PartialEq, Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum BcPayloads {
 	/// XML payloads are the more common ones and include payloads for camera controls
 	BcXml(BcXml),
+	/// Raw UTF-8 XML preserved verbatim for commands whose firmware-specific fields
+	/// must survive read-modify-write without being stripped by a fixed schema
+	/// (e.g. `<MD>`, `<AiCfg>`, `<AiDetectCfg>`).
+	RawXml(String),
 	/// Binary payloads are received from the camera for streams and sent to the camera
 	/// for talk-back and firmware updates
 	Binary(Vec<u8>),

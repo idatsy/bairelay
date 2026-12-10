@@ -862,3 +862,40 @@ fn talk_rejects_relative_empty_and_reply_tokens() {
 		);
 	}
 }
+
+#[test]
+fn parse_detection_control_and_query() {
+	let cmd = parse_control_message(
+		P,
+		"neolink/cam1/control/detection",
+		br#"{"pir":{"sensitivity":90}}"#,
+	);
+	match cmd {
+		Some(ControlCommand::Detection { camera, patch_json }) => {
+			assert_eq!(camera, "cam1");
+			assert_eq!(patch_json, r#"{"pir":{"sensitivity":90}}"#);
+		}
+		other => panic!("expected Detection, got {other:?}"),
+	}
+	let cmd = ControlCommand::Detection {
+		camera: "cam1".into(),
+		patch_json: "{}".into(),
+	};
+	assert_eq!(cmd.control_topic(P), "neolink/cam1/control/detection");
+	assert_eq!(cmd.camera_name(), "cam1");
+
+	for bad in [&b""[..], b"OK", b"FAIL", b"not-json"] {
+		assert!(
+			parse_control_message(P, "neolink/cam1/control/detection", bad).is_none(),
+			"bad payload {:?} must be rejected",
+			String::from_utf8_lossy(bad)
+		);
+	}
+
+	let q = parse_control_message(P, "neolink/cam1/query/detection", b"1").unwrap();
+	assert!(matches!(q, ControlCommand::QueryDetection { ref camera } if camera == "cam1"));
+	assert_eq!(q.control_topic(P), "neolink/cam1/query/detection");
+	assert_eq!(q.camera_name(), "cam1");
+	assert!(parse_control_message(P, "neolink/cam1/query/detection", b"OK").is_none());
+	assert!(parse_control_message(P, "neolink/cam1/query/detection", b"FAIL").is_none());
+}

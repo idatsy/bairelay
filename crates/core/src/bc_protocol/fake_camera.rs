@@ -26,9 +26,10 @@ use crate::bc::xml::{
 };
 
 use super::camera_driver::CameraDriver;
-use super::{Direction, Error, LightState, MotionData, Result};
+use super::{DetectionConfig, DetectionPatch, Direction, Error, LightState, MotionData, Result};
 
 type BoxFn<T> = Box<dyn Fn() -> Result<T> + Send + Sync>;
+type DetectionSetFn = Box<dyn Fn(&DetectionPatch) -> Result<DetectionConfig> + Send + Sync>;
 
 /// Call log populated by side-effect methods on [`FakeCamera`]. Tests
 /// read these fields after exercising the code under test to confirm
@@ -84,6 +85,8 @@ pub struct FakeCalls {
 	pub talk: Mutex<Vec<(Vec<u8>, TalkConfig, bool)>>,
 	/// Count of `talk_ability` invocations.
 	pub talk_ability: Mutex<u32>,
+	/// Each `set_detection_config(patch)` call appended.
+	pub set_detection_config: Mutex<Vec<DetectionPatch>>,
 }
 
 /// Internal state backing a [`FakeCamera`]. Read-method closures are
@@ -130,6 +133,10 @@ struct FakeState {
 	talk_ability: Option<BoxFn<TalkAbility>>,
 	talk_result: Option<BoxFn<()>>,
 	talk_ability_pending: bool,
+	get_detection_config: Option<BoxFn<DetectionConfig>>,
+	get_detection_config_pending: bool,
+	set_detection_config: Option<DetectionSetFn>,
+	set_detection_config_pending: bool,
 	/// One [`MotionData`] per `listen_on_motion` call, in order.
 	motion_stream: Mutex<VecDeque<MotionData>>,
 	floodlight_stream: Mutex<Option<Receiver<FloodlightStatusList>>>,
@@ -501,6 +508,39 @@ impl FakeCameraBuilder {
 	/// Make `get_ptz_preset()` await `pending()` forever.
 	pub fn with_ptz_preset_pending(mut self) -> Self {
 		self.state.get_ptz_preset_pending = true;
+		self
+	}
+
+	/// Install the closure invoked on [`CameraDriver::get_detection_config`]
+	/// (and as the default read-back of [`CameraDriver::set_detection_config`]).
+	pub fn with_detection_config<F>(mut self, f: F) -> Self
+	where
+		F: Fn() -> Result<DetectionConfig> + Send + Sync + 'static,
+	{
+		self.state.get_detection_config = Some(Box::new(f));
+		self
+	}
+
+	/// Make `get_detection_config()` await `pending()` forever.
+	pub fn with_detection_config_pending(mut self) -> Self {
+		self.state.get_detection_config_pending = true;
+		self
+	}
+
+	/// Install an explicit closure invoked on [`CameraDriver::set_detection_config`].
+	/// When unset, `set_detection_config` records the call and delegates to
+	/// `get_detection_config`.
+	pub fn with_set_detection_config<F>(mut self, f: F) -> Self
+	where
+		F: Fn(&DetectionPatch) -> Result<DetectionConfig> + Send + Sync + 'static,
+	{
+		self.state.set_detection_config = Some(Box::new(f));
+		self
+	}
+
+	/// Make `set_detection_config()` record the call, then await `pending()` forever.
+	pub fn with_set_detection_config_pending(mut self) -> Self {
+		self.state.set_detection_config_pending = true;
 		self
 	}
 
@@ -935,6 +975,34 @@ impl CameraDriver for FakeCamera {
 		match self.inner.talk_result.as_ref() {
 			Some(f) => f(),
 			None => Ok(()),
+		}
+	}
+
+	async fn get_detection_config(&self) -> Result<DetectionConfig> {
+		if self.inner.get_detection_config_pending {
+			std::future::pending::<()>().await;
+			unreachable!()
+		}
+		match self.inner.get_detection_config.as_ref() {
+			Some(f) => f(),
+			None => unset("get_detection_config"),
+		}
+	}
+
+	async fn set_detection_config(&self, patch: &DetectionPatch) -> Result<DetectionConfig> {
+		self.inner
+			.calls
+			.set_detection_config
+			.lock()
+			.unwrap()
+			.push(patch.clone());
+		if self.inner.set_detection_config_pending {
+			std::future::pending::<()>().await;
+			unreachable!()
+		}
+		match self.inner.set_detection_config.as_ref() {
+			Some(f) => f(patch),
+			None => self.get_detection_config().await,
 		}
 	}
 }

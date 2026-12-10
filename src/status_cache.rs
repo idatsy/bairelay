@@ -59,6 +59,8 @@ pub struct StatusCache {
 	pir: RwLock<Option<bool>>,
 	ir: RwLock<Option<IrMode>>,
 	led: RwLock<Option<bool>>,
+	/// Last published full detection alarm config JSON (`status/detection`).
+	detection: RwLock<Option<String>>,
 	/// Last published per-object AI detection states (all five objects).
 	ai_objects: RwLock<Option<AiObjects>>,
 	/// Held across each AI cache-update-and-publish sequence, across
@@ -125,6 +127,13 @@ impl StatusCache {
 	}
 	pub fn clear_led(&self) {
 		*self.led.write_recover() = None;
+	}
+
+	pub fn set_detection(&self, json: String) {
+		*self.detection.write_recover() = Some(json);
+	}
+	pub fn detection(&self) -> Option<String> {
+		self.detection.read_recover().clone()
 	}
 
 	pub fn set_ai_objects(&self, objects: AiObjects) {
@@ -244,6 +253,7 @@ mod tests {
 		assert_eq!(c.pir(), None);
 		assert_eq!(c.ir(), None);
 		assert_eq!(c.led(), None);
+		assert_eq!(c.detection(), None);
 	}
 
 	#[test]
@@ -256,6 +266,7 @@ mod tests {
 		c.set_pir(false);
 		c.set_ir(IrMode::Auto);
 		c.set_led(true);
+		c.set_detection(r#"{"ai":[]}"#.into());
 		assert_eq!(c.battery_level(), Some(72));
 		assert_eq!(c.motion(), Some(true));
 		assert_eq!(c.floodlight(), Some(false));
@@ -263,6 +274,7 @@ mod tests {
 		assert_eq!(c.pir(), Some(false));
 		assert_eq!(c.ir(), Some(IrMode::Auto));
 		assert_eq!(c.led(), Some(true));
+		assert_eq!(c.detection().as_deref(), Some(r#"{"ai":[]}"#));
 	}
 
 	#[test]

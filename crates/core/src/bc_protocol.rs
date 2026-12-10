@@ -18,6 +18,7 @@ mod battery;
 mod camera_driver;
 pub mod connection;
 mod credentials;
+mod detection;
 mod email;
 mod errors;
 #[cfg(any(test, feature = "test-util"))]
@@ -57,6 +58,11 @@ pub use alarm::{
 pub use camera_driver::CameraDriver;
 pub(crate) use connection::*;
 pub use credentials::*;
+pub use detection::{
+	format_reolink_fraction, md_app_to_wire, md_wire_to_app, normalize_ai_type, pir_app_to_wire,
+	pir_wire_to_app, AiDetectConfig, AiDetectPatch, DetectionConfig, DetectionPatch, DetectionZone,
+	MotionConfig, MotionPatch, PirConfig, PirPatch, TargetSize, ZonePatch, CANONICAL_AI_TYPES,
+};
 pub use errors::Error;
 #[cfg(any(test, feature = "test-util"))]
 pub use fake_camera::{FakeCalls, FakeCamera, FakeCameraBuilder};
